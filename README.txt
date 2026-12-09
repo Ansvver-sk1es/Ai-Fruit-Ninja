@@ -1,42 +1,42 @@
-AI FRUIT NINJA  (OpenCV.js + YOLOv8n-pose)
+# AI FRUIT NINJA (OpenCV.js + YOLOv8n-pose)
 ==========================================
 
-ในโฟลเดอร์นี้มี
-  index.html          ตัวเกม
-  yolov8n-pose.onnx   โมเดล YOLOv8 pose (จับข้อมือ) ห้ามเปลี่ยนชื่อ
-  start_windows.bat   ตัวเปิดเกมบน Windows
-  start_mac_linux.sh  ตัวเปิดเกมบน Mac / Linux
+This folder contains:
+- `index.html` — the game
+- `yolov8n-pose.onnx` — the YOLOv8 pose model used to detect the wrists; do not rename it
+- `start_windows.bat` — opens the game on Windows
+- `start_mac_linux.sh` — opens the game on Mac/Linux
 
-วิธีเล่น
---------
-1. แตก zip ออกมาก่อน (อย่าเปิดจากในไฟล์ zip โดยตรง)
-2. ต้องมี Python ในเครื่อง (ดาวน์โหลดที่ python.org ตอนติดตั้งให้ติ๊ก "Add python.exe to PATH")
-3. Windows: ดับเบิลคลิก start_windows.bat
-   Mac/Linux: เปิด Terminal ในโฟลเดอร์นี้ แล้วรัน  bash start_mac_linux.sh
-4. เบราว์เซอร์ (แนะนำ Chrome/Edge) จะเปิดหน้าเกมเอง ถ้าไม่เปิด ให้พิมพ์
+## How to Play
+1. Extract the ZIP file first. Do not open it directly from inside the ZIP archive.
+2. Python is required. Download it from python.org and, during installation, check “Add python.exe to PATH.”
+3. Windows: Double-click `start_windows.bat`.  
+   Mac/Linux: Open Terminal in this folder and run:
+   ```bash
+   bash start_mac_linux.sh
+   ```
+4. The browser—Chrome or Edge is recommended—will open the game page automatically. If it does not, visit:
+   ```
    http://localhost:8000/index.html
-5. กด Allow เมื่อเบราว์เซอร์ขออนุญาตใช้กล้อง
-6. รอจนปุ่มเปลี่ยนเป็น START GAME แล้วกดเล่นได้เลย
-7. ปิดเกม: ปิดหน้าต่างสีดำ (เซิร์ฟเวอร์) ที่เปิดค้างไว้
+   ```
+5. When the browser requests camera access, click **Allow**.
+6. Wait until the button changes to **START GAME**, then click to begin.
+7. To close the game, close the black server window that remains open.
 
-ข้อควรรู้
----------
-- ต้องต่ออินเทอร์เน็ต เพราะ opencv.js และ onnxruntime โหลดจาก CDN
-- ห้ามดับเบิลคลิกเปิด index.html ตรงๆ ต้องเปิดผ่าน http://localhost เท่านั้น
-  (ไม่งั้นโหลดโมเดลไม่ได้)
-- โมเดลนี้จับ "ข้อมือ" ไม่ใช่นิ้ว ต้องให้กล้องเห็นช่วงบนของร่างกาย
-  (หัว ไหล่ แขน) ยืนห่างกล้องประมาณ 1-1.5 เมตร แสงต้องสว่างพอ
-  แล้วโบกแขนฟันผลไม้ (ข้อมือคือจุดที่ใช้ฟัน)
-- จอ "What YOLO sees" ข้างเกมโชว์สิ่งที่ AI มองเห็น
-  ถ้ามีโครงกระดูกสีเหลืองและวงกลมแดงที่ข้อมือ แปลว่าจับได้
-- จับยาก: ลาก slider "Confidence threshold" ลง (เช่น 0.15)
-- กด ESC เพื่อพักเกม
-- ผลไม้ตกไม่เสียชีวิต แต่ฟันโดนระเบิด 💣 เสีย 1 ชีวิต (มี 3 ชีวิต)
-- ถ้าพอร์ต 8000 ถูกใช้อยู่ ให้แก้เลข 8000 ใน start_windows.bat / start_mac_linux.sh
-  และในที่อยู่เว็บเป็นเลขอื่น เช่น 8080
+## Important Notes
+- An internet connection is required because OpenCV.js and ONNX Runtime are loaded from a CDN.
+- Do not open `index.html` directly by double-clicking it. It must be opened through `http://localhost`; otherwise, the model cannot be loaded.
+- The model detects the **wrists**, not the fingers. Make sure the camera can see the upper part of your body, including your head, shoulders, and arms. Stand approximately 1–1.5 meters away from the camera and ensure the environment is brightly lit. Swing your arm to slice the fruit—the wrist position is used as the slicing point.
+- The **“What YOLO sees”** panel next to the game shows what the AI detects.
+  - Yellow skeleton lines indicate that the pose is detected.
+  - Red circles indicate the detected wrist positions.
+- If detection is difficult, lower the **Confidence threshold** slider—for example, to `0.15`.
+- Press **ESC** to pause the game.
+- Falling fruit does not cost lives. Slicing a bomb (`💣`) costs 1 of 3 lives.
+- If port `8000` is already in use, change `8000` to another port number, such as `8080`, in `start_windows.bat` or `start_mac_linux.sh`, and also use that port in the web address.
 
-โครงสร้างการทำงาน (สำหรับอธิบายอาจารย์)
+## How It Works (For the Instructor’s Explanation)
 --------------------------------------
-กล้อง -> OpenCV (แปลงสี, flip กระจก, resize, letterbox 640x640)
-      -> YOLOv8n-pose (ONNX Runtime Web) หาจุด keypoint ข้อมือ
-      -> เส้นทางการเคลื่อนที่ของข้อมือ ตัดกับผลไม้ = ฟัน
+Camera → OpenCV (color conversion, mirrored view, resizing, letterboxing to 640×640)  
+→ YOLOv8n-pose (ONNX Runtime Web) detects wrist keypoints  
+→ Wrist movement path is checked for intersections with fruit = slicing
