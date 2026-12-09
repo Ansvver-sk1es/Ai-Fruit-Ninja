@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI Fruit Ninja</title>
+<script async src="https://docs.opencv.org/4.x/opencv.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.18.0/dist/ort.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{min-height:100vh;background:#101326;color:white;font-family:Arial,sans-serif;text-align:center}
+header{padding:16px;color:#ffcc55;font-size:30px;font-weight:bold}
+#status{margin:8px;color:#9ee7ff;font-size:14px;min-height:20px}
+.layout{display:flex;flex-wrap:wrap;justify-content:center;align-items:flex-start;gap:16px;padding:0 12px}
+.game-container{width:960px;max-width:96vw;position:relative}
+canvas{width:100%;display:block;background:linear-gradient(#202d50,#101326);border:3px solid #ffcc55;border-radius:15px}
+#camera{position:absolute;width:160px;height:120px;right:15px;bottom:15px;object-fit:cover;transform:scaleX(-1);border:2px solid white;border-radius:10px;background:#000}
+#menu{position:absolute;inset:0;background:rgba(10,15,35,.92);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:22px;border-radius:15px;padding:20px}
+#menu h1{color:#ffcc55;font-size:clamp(32px,6vw,55px)}
+#menu p{font-size:18px}
+button{background:#ffcc55;color:#202030;padding:15px 35px;border:0;border-radius:30px;font-size:20px;font-weight:bold;cursor:pointer}
+button:hover{background:#ff9f43}
+button:disabled{opacity:.55;cursor:wait}
+.debug-panel{width:400px;max-width:96vw;text-align:left}
+.debug-panel h3{color:#9ee7ff;margin-bottom:8px;font-size:16px}
+#debugCanvas{border:3px solid #9ee7ff;border-radius:10px;background:#000}
+#debugInfo{margin-top:8px;font:13px/1.5 monospace;color:#ccd;white-space:pre-line}
+.slider{margin-top:10px;font-size:13px}
+.slider input{width:100%}
+#instructions{margin:15px;color:#ccccdd}
+</style>
+</head>
+<body>
+<header>🍉 AI FRUIT NINJA 🍎</header>
+<div id="status">Loading AI libraries...</div>
+
+<div class="layout">
+  <div class="game-container">
+    <canvas id="game" width="960" height="600"></canvas>
+    <video id="camera" autoplay playsinline muted></video>
+    <div id="menu">
+      <h1>FRUIT NINJA</h1>
+      <p>Use your hand to slice the flying fruits!</p>
+      <p>Slice as many fruits as possible in 60 seconds. Avoid the bombs 💣</p>
+      <button id="startButton" disabled>LOADING AI...</button>
+    </div>
+  </div>
+
+  <div class="debug-panel">
+    <h3>🔍 What YOLO sees (debug)</h3>
+    <canvas id="debugCanvas" width="640" height="480"></canvas>
+    <div id="debugInfo">waiting for AI...</div>
+    <div class="slider">
+      Confidence threshold: <b id="confLabel">0.25</b>
+      <input type="range" id="confSlider" min="5" max="80" value="25">
+    </div>
+  </div>
+</div>
+<div id="instructions">Move your wrist quickly across the fruits to slice them. Press ESC to pause.</div>
+
+<script>
+const canvas=document.getElementById("game"),ctx=canvas.getContext("2d");
+const dbgCanvas=document.getElementById("debugCanvas"),dbg=dbgCanvas.getContext("2d");
+const dbgInfo=document.getElementById("debugInfo");
+const video=document.getElementById("camera"),menu=document.getElementById("menu");
+const statusText=document.getElementById("status"),startButton=document.getElementById("startButton");
+const confSlider=document.getElementById("confSlider"),confLabel=document.getElementById("confLabel");
+const W=canvas.width,H=canvas.height,MODEL_SIZE=640;
+
+let confMin=0.25;            // person confidence threshold (adjustable by slider)
+const KPT_MIN=0.2;           // keypoint (wrist) visibility threshold
+confSlider.addEventListener("input",()=>{confMin=confSlider.value/100;confLabel.textContent=confMin.toFixed(2);});
+
+const capCanvas=document.createElement("canvas");
+const capCtx=capCanvas.getContext("2d",{willReadFrequently:true});
+const inputData=new Float32Array(3*MODEL_SIZE*MODEL_SIZE);
+
+let score=0,lives=3,timeLeft=60,fruits=[],particles=[],trail=[];
+let gameRunning=false,previousHand=null,currentHand=null,missedFrames=0;
+let lastSpawn=0,model=null,timerInterval=null,inferMs=0;
+let cameraReady=false,cvReady=false,modelReady=false,cvHooked=false;
+
+const fruitTypes=[
+ {color:"#ff4545",emoji:"🍎"},{color:"#ff9d32",emoji:"🍊"},{color:"#4bd66c",emoji:"🍉"},
+ {color:"#ffe34d",emoji:"🍌"},{color:"#bd72ff",emoji:"🍇"}
+];
+const SKELETON=[[5,6],[5,7],[7,9],[6,8],[8,10],[5,11],[6,12],[11,12],[11,13],[13,15],[12,14],[14,16],[0,1],[0,2],[1,3],[2,4]];
+
+/* ---------------- loading ---------------- */
+async function loadAI(){
+ try{
+  if(typeof ort==="undefined")throw new Error("onnxruntime-web failed to load (check internet)");
+  statusText.textContent="Loading YOLO pose model...";
+  ort.env.wasm.numThreads=1;
+  model=await ort.InferenceSession.create("./yolov8n-pose.onnx",{executionProviders:["wasm"]});
+  modelReady=true;checkReady();
+ }catch(error){
+  statusText.textContent="Could not load YOLO model. Put yolov8n-pose.onnx in the same folder and run through a local server.";
+  console.error(error);
+ }
+}
+function waitForOpenCV(){
+ if(window.cv){
+  if(cv.Mat){cvReady=true;checkReady();return;}
+  if(!cvHooked){
+   cvHooked=true;
+   if(typeof cv.then==="function")cv.then(m=>{window.cv=m;});
+   else cv.onRuntimeInitialized=()=>{cvReady=true;checkReady();};
+  }
+ }
+ setTimeout(waitForOpenCV,300);
+}
+async function startCamera(){
+ try{
+  const stream=await navigator.mediaDevices.getUserMedia({video:{width:640,height:480},audio:false});
+  video.srcObject=stream;await video.play();cameraReady=true;checkReady();
+ }catch(error){
+  statusText.textContent="Camera access denied or unavailable (needs https or localhost).";
+  console.error(error);
+ }
+}
+function checkReady(){
+ if(modelReady&&cvReady&&cameraReady){
+  statusText.textContent="AI ready! Camera, OpenCV and YOLO are connected.";
+  startButton.disabled=false;startButton.textContent="START GAME";
+ }
+}
+
+/* ---------------- OpenCV + YOLO ---------------- */
+async function detectWrist(){
+ if(!cameraReady||!modelReady||!cvReady||video.readyState<2||!video.videoWidth)return;
+ const t0=performance.now();
+ const vw=video.videoWidth,vh=video.videoHeight;
+ if(capCanvas.width!==vw||capCanvas.height!==vh){capCanvas.width=vw;capCanvas.height=vh;dbgCanvas.width=vw;dbgCanvas.height=vh;}
+ capCtx.drawImage(video,0,0,vw,vh);
+
+ const src=cv.imread(capCanvas);
+ const rgb=new cv.Mat(),flipped=new cv.Mat(),resized=new cv.Mat(),padded=new cv.Mat();
+ let result={people:[],maxConf:0,dims:null};
+ try{
+  cv.cvtColor(src,rgb,cv.COLOR_RGBA2RGB);
+  cv.flip(rgb,flipped,1);
+  const scale=Math.min(MODEL_SIZE/vw,MODEL_SIZE/vh);
+  const rw=Math.round(vw*scale),rh=Math.round(vh*scale);
+  cv.resize(flipped,resized,new cv.Size(rw,rh),0,0,cv.INTER_LINEAR);
+  const padX=Math.floor((MODEL_SIZE-rw)/2),padY=Math.floor((MODEL_SIZE-rh)/2);
+  cv.copyMakeBorder(resized,padded,padY,MODEL_SIZE-rh-padY,padX,MODEL_SIZE-rw-padX,cv.BORDER_CONSTANT,new cv.Scalar(114,114,114,255));
+  const px=padded.data,area=MODEL_SIZE*MODEL_SIZE;
+  for(let i=0;i<area;i++){
+   inputData[i]=px[i*3]/255;
+   inputData[area+i]=px[i*3+1]/255;
+   inputData[2*area+i]=px[i*3+2]/255;
+  }
+  const tensor=new ort.Tensor("float32",inputData,[1,3,MODEL_SIZE,MODEL_SIZE]);
+  const output=await model.run({[model.inputNames[0]]:tensor});
+  const pred=output[model.outputNames[0]];
+  result=parseDetections(pred.data,pred.dims,vw,vh,scale,padX,padY);
+ }catch(error){
+  console.error("Detection error:",error);
+  dbgInfo.textContent="Detection error: "+error.message+"\n(see Console F12)";
+ }finally{
+  src.delete();rgb.delete();flipped.delete();resized.delete();padded.delete();
+ }
+ inferMs=performance.now()-t0;
+
+ // pick best wrist among detected people
+ let wrist=null,best=0;
+ for(const p of result.people)for(const id of [9,10]){
+  const k=p.kp[id];
+  if(k.v<KPT_MIN)continue;
+  if(k.x<0||k.x>vw||k.y<0||k.y>vh)continue;
+  const s=p.conf*k.v;
+  if(s>best){best=s;wrist={x:k.x,y:k.y,id};}
+ }
+ drawDebug(vw,vh,result,wrist);
+ onHand(wrist?{x:wrist.x*W/vw,y:wrist.y*H/vh}:null);
+}
+
+function parseDetections(data,dims,ow,oh,scale,padX,padY){
+ // YOLOv8-pose output: [1,56,8400] = 4 box + 1 conf + 17*3 keypoints
+ let channels,candidates,transposed;
+ if(dims[1]===56){channels=dims[1];candidates=dims[2];transposed=true;}
+ else if(dims[2]===56){candidates=dims[1];channels=dims[2];transposed=false;}
+ else{console.error("Unexpected YOLO pose output shape:",dims);return{people:[],maxConf:0,dims};}
+ const value=(c,ch)=>transposed?data[ch*candidates+c]:data[c*channels+ch];
+ const found=[];let maxConf=0;
+ for(let i=0;i<candidates;i++){
+  const conf=value(i,4);
+  if(conf>maxConf)maxConf=conf;
+  if(conf<confMin)continue;
+  const kp=[];
+  for(let k=0;k<17;k++){
+   kp.push({x:(value(i,5+k*3)-padX)/scale,y:(value(i,5+k*3+1)-padY)/scale,v:value(i,5+k*3+2)});
+  }
+  const cx=(value(i,0)-padX)/scale,cy=(value(i,1)-padY)/scale,bw=value(i,2)/scale,bh=value(i,3)/scale;
+  found.push({conf,kp,box:{x1:cx-bw/2,y1:cy-bh/2,x2:cx+bw/2,y2:cy+bh/2}});
+ }
+ // crude NMS: highest confidence first, skip boxes whose centre is inside an already kept box
+ found.sort((a,b)=>b.conf-a.conf);
+ const people=[];
+ for(const f of found){
+  const cx=(f.box.x1+f.box.x2)/2,cy=(f.box.y1+f.box.y2)/2;
+  if(people.some(p=>cx>p.box.x1&&cx<p.box.x2&&cy>p.box.y1&&cy<p.box.y2))continue;
+  people.push(f);if(people.length>=3)break;
+ }
+ return{people,maxConf,dims};
+}
+
+/* ---------------- debug view ---------------- */
+function drawDebug(vw,vh,result,wrist){
+ dbg.save();dbg.translate(vw,0);dbg.scale(-1,1);dbg.drawImage(capCanvas,0,0,vw,vh);dbg.restore(); // mirrored like the model input
+ for(const p of result.people){
+  dbg.strokeStyle="#00ffaa";dbg.lineWidth=2;
+  dbg.strokeRect(p.box.x1,p.box.y1,p.box.x2-p.box.x1,p.box.y2-p.box.y1);
+  for(const [a,b] of SKELETON){
+   const A=p.kp[a],B=p.kp[b];
+   if(A.v<KPT_MIN||B.v<KPT_MIN)continue;
+   dbg.beginPath();dbg.moveTo(A.x,A.y);dbg.lineTo(B.x,B.y);dbg.strokeStyle="#ffee55";dbg.lineWidth=3;dbg.stroke();
+  }
+  for(let k=0;k<17;k++){
+   const q=p.kp[k];if(q.v<KPT_MIN)continue;
+   dbg.beginPath();dbg.arc(q.x,q.y,4,0,Math.PI*2);dbg.fillStyle=(k===9||k===10)?"#ff3355":"#66ccff";dbg.fill();
+  }
+ }
+ if(wrist){
+  dbg.beginPath();dbg.arc(wrist.x,wrist.y,14,0,Math.PI*2);dbg.strokeStyle="#ff3355";dbg.lineWidth=4;dbg.stroke();
+ }
+ let msg="output shape: ["+(result.dims?result.dims.join(","):"?")+"]\n"
+  +"best person confidence: "+result.maxConf.toFixed(3)+"  (threshold "+confMin.toFixed(2)+")\n"
+  +"people found: "+result.people.length+"\n"
+  +"wrist: "+(wrist?"✅ found (keypoint "+wrist.id+")":"❌ not found")+"\n"
+  +"speed: "+Math.round(inferMs)+" ms/frame";
+ if(result.maxConf<confMin)msg+="\n\n⚠ YOLO sees nobody. Try: more light, step back so head+shoulders+arms are visible, or lower the threshold slider.";
+ dbgInfo.textContent=msg;
+}
+
+/* ---------------- hand tracking -> slicing ---------------- */
+function onHand(hand){
+ if(hand){
+  missedFrames=0;
+  previousHand=currentHand;currentHand=hand;
+  if(gameRunning){
+   trail.push({x:hand.x,y:hand.y,t:performance.now()});
+   if(trail.length>8)trail.shift();
+   checkSlice();
+  }
+ }else if(++missedFrames>3){currentHand=null;previousHand=null;trail=[];}
+}
+function distanceToSegment(p,a,b){
+ const dx=b.x-a.x,dy=b.y-a.y,len=dx*dx+dy*dy;
+ if(len===0)return Math.hypot(p.x-a.x,p.y-a.y);
+ let t=((p.x-a.x)*dx+(p.y-a.y)*dy)/len;t=Math.max(0,Math.min(1,t));
+ return Math.hypot(p.x-(a.x+t*dx),p.y-(a.y+t*dy));
+}
+function checkSlice(){
+ if(!previousHand||!currentHand)return;
+ if(Math.hypot(currentHand.x-previousHand.x,currentHand.y-previousHand.y)<15)return;
+ for(const f of fruits){
+  if(f.sliced)continue;
+  if(distanceToSegment(f,previousHand,currentHand)<f.radius+20){
+   f.sliced=true;
+   if(f.bomb){lives--;createParticles(f.x,f.y,"#888888");}
+   else{score++;createParticles(f.x,f.y,f.color);}
+  }
+ }
+ fruits=fruits.filter(f=>!f.sliced);
+}
+
+/* ---------------- game objects ---------------- */
+function createFruit(){
+ const bomb=Math.random()<0.15;
+ const type=fruitTypes[Math.floor(Math.random()*fruitTypes.length)];
+ fruits.push({x:100+Math.random()*(W-200),y:H+40,vx:(Math.random()-.5)*5,vy:-(12+Math.random()*4),radius:38,bomb,
+  color:bomb?"#333344":type.color,emoji:bomb?"💣":type.emoji,sliced:false});
+}
+function createParticles(x,y,color){
+ for(let i=0;i<15;i++)particles.push({x,y,vx:(Math.random()-.5)*10,vy:(Math.random()-.5)*10,life:30,color});
+}
+function drawFruits(){
+ for(const f of fruits){
+  ctx.beginPath();ctx.arc(f.x,f.y,f.radius,0,Math.PI*2);ctx.fillStyle=f.color;ctx.fill();
+  ctx.font="38px Arial";ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillText(f.emoji,f.x,f.y);
+ }
+}
+function drawTrail(){
+ const now=performance.now();trail=trail.filter(p=>now-p.t<400);
+ if(trail.length<2)return;
+ ctx.beginPath();ctx.moveTo(trail[0].x,trail[0].y);
+ for(const p of trail)ctx.lineTo(p.x,p.y);
+ ctx.strokeStyle="#66ffbb";ctx.lineWidth=7;ctx.lineCap="round";ctx.shadowBlur=15;ctx.shadowColor="#00ffaa";ctx.stroke();ctx.shadowBlur=0;
+}
+function updateParticles(){
+ for(const p of particles){
+  p.x+=p.vx;p.y+=p.vy;p.vy+=.2;p.life--;
+  ctx.globalAlpha=Math.max(0,p.life/30);
+  ctx.beginPath();ctx.arc(p.x,p.y,5,0,Math.PI*2);ctx.fillStyle=p.color;ctx.fill();ctx.globalAlpha=1;
+ }
+ particles=particles.filter(p=>p.life>0);
+}
+
+/* ---------------- main loop ---------------- */
+function updateGame(){
+ const now=performance.now();
+ if(now-lastSpawn>900){createFruit();lastSpawn=now;}
+ for(const f of fruits){f.x+=f.vx;f.y+=f.vy;f.vy+=.25;}
+ fruits=fruits.filter(f=>f.y<H+80);
+ drawFruits();updateParticles();drawTrail();
+ if(currentHand){ctx.beginPath();ctx.arc(currentHand.x,currentHand.y,10,0,Math.PI*2);ctx.fillStyle="#fff";ctx.fill();}
+ ctx.fillStyle="white";ctx.font="bold 30px Arial";ctx.textAlign="left";ctx.textBaseline="alphabetic";
+ ctx.fillText("Score: "+score,25,45);ctx.fillText("Lives: "+"❤️".repeat(Math.max(0,lives)),420,45);
+ ctx.textAlign="right";ctx.fillStyle="#ffcc55";ctx.fillText("Time: "+timeLeft,930,45);
+ if(lives<=0||timeLeft<=0)endGame();
+}
+function gameLoop(){
+ if(!gameRunning)return;
+ ctx.clearRect(0,0,W,H);updateGame();
+ if(gameRunning)requestAnimationFrame(gameLoop);
+}
+function startTimer(){
+ clearInterval(timerInterval);
+ timerInterval=setInterval(()=>{
+  if(!gameRunning)return;
+  timeLeft--;if(timeLeft<=0){timeLeft=0;endGame();}
+ },1000);
+}
+function startGame(){
+ score=0;lives=3;timeLeft=60;fruits=[];particles=[];trail=[];
+ previousHand=null;currentHand=null;missedFrames=0;lastSpawn=performance.now();
+ gameRunning=true;menu.style.display="none";startTimer();requestAnimationFrame(gameLoop);
+}
+startButton.addEventListener("click",()=>{if(modelReady&&cameraReady&&cvReady)startGame();});
+
+// AI loop runs ALWAYS (menu + game) so you can see detection before starting
+async function aiLoop(){
+ try{await detectWrist();}catch(e){console.error(e);}
+ requestAnimationFrame(aiLoop);
+}
+function endGame(){
+ if(!gameRunning)return;
+ gameRunning=false;clearInterval(timerInterval);menu.style.display="flex";
+ menu.innerHTML=`<h1>GAME OVER!</h1><p>Your Score: ${score}</p><p>Great job, Ninja!</p><button id="againButton">PLAY AGAIN</button>`;
+ document.getElementById("againButton").addEventListener("click",startGame);
+}
+document.addEventListener("keydown",event=>{
+ if(event.key==="Escape"&&gameRunning){
+  gameRunning=false;clearInterval(timerInterval);menu.style.display="flex";
+  menu.innerHTML=`<h1>AI FRUIT NINJA</h1><p>Game paused</p><button id="resumeButton">RESUME</button>`;
+  document.getElementById("resumeButton").addEventListener("click",()=>{
+   menu.style.display="none";previousHand=null;currentHand=null;gameRunning=true;startTimer();requestAnimationFrame(gameLoop);
+  });
+ }
+});
+waitForOpenCV();loadAI();startCamera();requestAnimationFrame(aiLoop);
+</script>
+</body>
+</html>
